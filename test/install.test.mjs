@@ -1,0 +1,63 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+import { TEMP, exists, fails, git, ok, pc, read, setup, write } from './helpers.mjs';
+
+test('installs both sources into both clients, private last and winning', () => {
+  const { box } = setup();
+  ok(box.run());
+  for (const text of [box.claude(), box.codex()]) {
+    assert.match(text, /^Team instructions: installed$/m);
+    assert.ok(text.indexOf('Team rule.') > 0 && text.indexOf('Team rule.') < text.indexOf('Private rule.'));
+    assert.ok(!text.includes('\r'));
+  }
+  for (const dir of ['.claude/skills', '.agents/skills']) {
+    assert.match(read(box.at(dir), 'shared/SKILL.md'), /private/);
+    assert.match(read(box.at(dir), 'team-only/SKILL.md'), /team/);
+  }
+  const second = box.run(); ok(second); assert.match(second.out, /Up to date/);
+});
+
+test("the user's own files, skills and links are left alone, also by uninstall", () => {
+  const { box } = setup();
+  const elsewhere = path.join(TEMP, 'elsewhere'); write(elsewhere, { 'SKILL.md': 'mine' });
+  write(box.home, { '.codex/AGENTS.md': '# My own notes\r\n\r\nKeep me.\r\n', '.claude/CLAUDE.md': 'Mine.', '.claude/settings.json': '{"hooks":{}}', '.claude/skills/shared/SKILL.md': 'hand-made', '.claude/skills/synced/x.txt': 'x' });
+  fs.symlinkSync(elsewhere, box.at('.claude/skills/linked'), 'junction');
+  fails(box.run(), /skills\/shared already exists/);
+  assert.match(box.codex(), /Private rule[\s\S]*# My own notes\n\nKeep me\.\n$/);
+  ok(box.run('uninstall'));
+  assert.equal(box.codex(), '# My own notes\n\nKeep me.\n');
+  assert.ok(!exists(box.at('.claude/rules/instruction-sync.md')));
+  assert.deepEqual(fs.readdirSync(box.at('.claude/skills')).sort(), ['linked', 'shared', 'synced']);
+  assert.deepEqual(fs.readdirSync(box.at('.agents/skills')), []);
+  assert.equal(read(box.at('.claude/skills/shared/SKILL.md')), 'hand-made'); assert.equal(read(elsewhere, 'SKILL.md'), 'mine');
+  assert.equal(read(box.at('.claude/CLAUDE.md')), 'Mine.'); assert.equal(read(box.at('.claude/settings.json')), '{"hooks":{}}');
+  assert.ok(exists(box.checkout('private', 'skills/shared/SKILL.md')));
+});
+
+test('an edited rules block is not overwritten', () => {
+  const { team, box } = setup(); ok(box.run());
+  const edited = box.codex().replace('Private rule.', 'Edited by an agent.'); fs.writeFileSync(box.at('.codex/AGENTS.md'), edited);
+  team.publish({ 'rules/a.md': 'New team rule.\n' });
+  fails(box.run(), /AGENTS.md: the installed block was edited/);
+  assert.equal(box.codex(), edited); assert.match(box.claude(), /New team rule/);
+});
+
+test('a source removed from the config is uninstalled, its checkout stays', () => {
+  const { box } = setup(); ok(box.run());
+  const file = box.at('.instruction-sync/config.json'), config = JSON.parse(read(file));
+  config.sources.shift(); fs.writeFileSync(file, JSON.stringify(config));
+  ok(box.run());
+  assert.doesNotMatch(box.claude(), /Team instructions: installed/); assert.ok(!exists(box.at('.claude/skills/team-only'))); assert.ok(exists(box.checkout('team')));
+});
+
+test('only installed clients are touched', () => {
+  const { team } = setup(); const box = pc([['team', team.url]], { clients: ['.claude'] }); ok(box.run());
+  assert.ok(!exists(box.at('.codex'))); assert.ok(!exists(box.at('.agents')));
+});
+
+test('shell scripts keep their line endings', () => {
+  const { mine, box } = setup(); git(mine.dir, 'config', 'core.autocrlf', 'false'); mine.publish({ 'skills/shared/run.sh': 'echo 1\necho 2\n' });
+  ok(box.run()); assert.equal(read(box.at('.claude/skills/shared/run.sh')), 'echo 1\necho 2\n');
+});

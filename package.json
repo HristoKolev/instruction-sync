@@ -1,0 +1,10 @@
+{
+  "name": "instruction-sync",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Installs agent skills and rules from Git repos into Claude Code and Codex.",
+  "type": "module",
+  "bin": { "instruction-sync": "sync.mjs" },
+  "engines": { "node": ">=22" },
+  "scripts": { "test": "node --test \"test/*.test.mjs\"" }
+}
