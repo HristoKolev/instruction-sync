@@ -30,6 +30,13 @@ Later sources win: a private skill replaces a team skill of the same name, and p
 last. Order them in `~/.instruction-sync/config.json`. Keep tokens out of the URLs, because error
 messages show them.
 
+To leave something out on one machine, name it in that machine's `config.json`. Use it when a project
+has a skill of the same name: in Claude Code your personal one would replace the project's.
+
+```json
+"leaveOut": ["code-review", "game-modding.md"]
+```
+
 - **Without `--push`** a source is only pulled. If an agent edits one of its files, the edit stays
   in your checkout and every sync reminds you. Commit it on a branch there, open a pull request and
   switch back to main; syncing that source waits until you do.

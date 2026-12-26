@@ -52,6 +52,19 @@ test('a source removed from the config is uninstalled, its checkout stays', () =
   assert.doesNotMatch(box.claude(), /Team instructions: installed/); assert.ok(!exists(box.at('.claude/skills/team-only'))); assert.ok(exists(box.checkout('team')));
 });
 
+test('a machine leaves out the skills and rule files that its config names', () => {
+  const { mine, box } = setup(); mine.publish({ 'rules/games.md': 'Games rule.\n' }); ok(box.run());
+  assert.match(box.claude(), /Games rule/);
+  const file = box.at('.instruction-sync/config.json'), config = JSON.parse(read(file));
+  const leave = names => { config.leaveOut = names; fs.writeFileSync(file, JSON.stringify(config)); };
+  leave(['shared', 'games.md', 'nowhere']);
+  const r = box.run(); ok(r); assert.match(r.out, /names nowhere, which no source has/);
+  for (const text of [box.claude(), box.codex()]) { assert.doesNotMatch(text, /Games rule/); assert.match(text, /Private rule/); }
+  for (const dir of ['.claude/skills', '.agents/skills']) assert.deepEqual(fs.readdirSync(box.at(dir)), ['team-only']);
+  assert.ok(exists(box.checkout('private', 'skills/shared/SKILL.md')));
+  leave([]); ok(box.run()); assert.match(read(box.at('.claude/skills'), 'shared/SKILL.md'), /private/);
+});
+
 test('only installed clients are touched', () => {
   const { team } = setup(); const box = pc([['team', team.url]], { clients: ['.claude'] }); ok(box.run());
   assert.ok(!exists(box.at('.codex'))); assert.ok(!exists(box.at('.agents')));

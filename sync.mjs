@@ -127,6 +127,16 @@ function updateSource({ name, url, push }, git, report) {
   return true;
 }
 
+// ---- What this machine leaves out
+
+// `leaveOut` in config.json: names of skills and rule files, from any source, that are not installed on this machine.
+function leaveOut(config, report) {
+  const names = [].concat(config.leaveOut ?? []);
+  const known = new Set(config.sources.flatMap(s => ['skills', 'rules'].flatMap(d => { const dir = path.join(SOURCES, s.name, d); return fs.existsSync(dir) ? fs.readdirSync(dir) : []; })));
+  for (const name of names) if (!known.has(name)) report.note(`leaveOut in config.json names ${name}, which no source has`);
+  return new Set(names);
+}
+
 // ---- Rules
 
 const BEGIN = '<!-- instruction-sync:begin ', END = '<!-- instruction-sync:end -->\n';
@@ -137,10 +147,10 @@ function ruleFiles(name) {
   return fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => f.endsWith('.md')).sort().map(f => path.join(dir, f)) : [];
 }
 
-function buildRules(sources) {
+function buildRules(sources, left) {
   const title = name => name[0].toUpperCase() + name.slice(1);
   const list = sources.map(s => `- ${s.name}: \`${show(path.join(SOURCES, s.name))}\`${s.push ? '' : ' (changes need a pull request)'}`);
-  const body = sources.map(s => [`${title(s.name)} instructions: installed`, ...ruleFiles(s.name).map(f => readText(f).trim())].join('\n\n'));
+  const body = sources.map(s => [`${title(s.name)} instructions: installed`, ...ruleFiles(s.name).filter(f => !left.has(path.basename(f))).map(f => readText(f).trim())].join('\n\n'));
   return [
     `The instructions in this block are installed from these folders. To change one, edit its file under \`rules/\` there, not here. If two conflict, the later one wins.\n\n${list.join('\n')}`,
     ...body,
@@ -189,13 +199,13 @@ function ourLink(p) {
   return relative && !relative.startsWith('..') && !path.isAbsolute(relative) ? target : null;
 }
 
-function findSkills(sources, report) {
+function findSkills(sources, left, report) {
   const skills = new Map();
   for (const { name: source } of sources) {
     const dir = path.join(SOURCES, source, 'skills');
     if (!fs.existsSync(dir)) continue;
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
+      if (!entry.isDirectory() || left.has(entry.name)) continue;
       if (!fs.existsSync(path.join(dir, entry.name, 'SKILL.md'))) { report.note(`${source}: skills/${entry.name} has no SKILL.md, so it was not installed`); continue; }
       if (skills.has(entry.name)) report.note(`skill ${entry.name}: ${source} replaces ${skills.get(entry.name).source}`);
       skills.set(entry.name, { source, target: path.join(dir, entry.name) });
@@ -261,7 +271,7 @@ function sync({ background }) {
   if (missing.length) {
     report.problem(`Nothing was installed or changed, because ${missing.map(s => s.name).join(' and ')} could not be downloaded`);
   } else {
-    const skills = findSkills(config.sources, report), rules = buildRules(config.sources);
+    const left = leaveOut(config, report), skills = findSkills(config.sources, left, report), rules = buildRules(config.sources, left);
     for (const client of CLIENTS.filter(c => fs.existsSync(c.home))) {
       // One locked or read-only file must not stop the rest.
       for (const step of [() => installSkills(client.skills, skills, report), () => installRules(client.rules, rules, report)]) {
