@@ -278,7 +278,7 @@ function checkOverrides(sources, git, reached, report) {
       if (known ? git(t.dir, 'merge-base', '--is-ancestor', 'HEAD', commit).ok : !reached(t.name)) continue;
       const now = t.at(git, 'HEAD');
       if (known && now === t.at(git, commit)) continue;
-      report.review(`${target} ${now === null ? 'is gone' : 'changed'}, and ${source.name} overrides it. ${known ? `Compare: git -C "${show(t.dir)}" diff ${commit.slice(0, 10)} HEAD -- ${t.file}. ` : ''}Then run: instruction-sync reviewed ${target}`);
+      report.review(`${target} ${now === null ? 'is gone' : 'changed'}, and ${source.name} overrides it. ${known ? `Compare: git -C "${t.dir}" diff ${commit.slice(0, 10)} HEAD -- ${t.file}. ` : ''}Then run: instruction-sync reviewed ${target}`);
     }
   }
 }

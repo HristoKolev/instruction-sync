@@ -19,7 +19,7 @@ test('says when an overridden section changed, until somebody has reviewed it', 
   const changed = box.run(); ok(changed);
   assert.match(changed.out, /REVIEW: team\/docs\/rules\.md#commits-always changed, and private overrides it/);
   const [, dir, args] = /git -C "(.+?)" (diff .+?)\. Then/.exec(changed.out);
-  assert.match(git(dir.replace('~', box.home), ...args.split(' ')), /-Ask first\.\n\+Never ask\./);
+  assert.match(git(dir, ...args.split(' ')), /-Ask first\.\n\+Never ask\./);
   assert.match(box.run('status').out, /REVIEW/);
 
   ok(box.run('reviewed')); assert.doesNotMatch(box.run().out, /REVIEW/); assert.doesNotMatch(box.run('status').out, /REVIEW/);
