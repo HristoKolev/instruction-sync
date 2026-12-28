@@ -1,6 +1,6 @@
 {
   "name": "instruction-sync",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "private": true,
   "description": "Installs agent skills and rules from Git repos into Claude Code and Codex.",
   "license": "MIT",

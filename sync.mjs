@@ -130,9 +130,9 @@ function updateSource({ name, url, push }, git, report) {
 // ---- What this machine leaves out
 
 // `leaveOut` in config.json: names of skills and rule files, from any source, that are not installed on this machine.
-function leaveOut(config, report) {
+function leaveOut(sources, config, report) {
   const names = [].concat(config.leaveOut ?? []);
-  const known = new Set(config.sources.flatMap(s => ['skills', 'rules'].flatMap(d => { const dir = path.join(SOURCES, s.name, d); return fs.existsSync(dir) ? fs.readdirSync(dir) : []; })));
+  const known = new Set(sources.flatMap(s => ['skills', 'rules'].flatMap(d => { const dir = path.join(SOURCES, s.name, d); return fs.existsSync(dir) ? fs.readdirSync(dir) : []; })));
   for (const name of names) if (!known.has(name)) report.note(`leaveOut in config.json names ${name}, which no source has`);
   return new Set(names);
 }
@@ -284,7 +284,7 @@ function checkOverrides(sources, git, reached, report) {
 }
 
 function reviewed(targets) {
-  const { sources } = readConfig(), git = gitRunner(false), source = sources.findLast(s => s.push);
+  const sources = readConfig().sources.filter(s => s.install !== false), git = gitRunner(false), source = sources.findLast(s => s.push);
   if (!source) throw new UserError('This needs a source added with --push, to keep the list of what you override.');
   const entries = readJson(overridesFile(source), {});
   for (const target of targets.length ? targets : Object.keys(entries)) {
@@ -297,6 +297,108 @@ function reviewed(targets) {
   writeFile(overridesFile(source), JSON.stringify(Object.fromEntries(Object.entries(entries).sort(([a], [b]) => (a < b ? -1 : 1))), null, 2) + '\n');
   console.log(`Recorded in ${show(overridesFile(source))}. The next sync pushes it.`);
   return 0;
+}
+
+// ---- Copies
+
+// `copies.json` in a source with push: files or folders that exist in several sources, at the same path, and for each source
+// the commit at which the copies were last brought in line. `"skills/x": { "team": "<commit>", "private": "<commit>" }`
+const copiesFile = source => path.join(SOURCES, source.name, 'copies.json');
+const listCopies = sources => sources.filter(s => s.push).flatMap(owner => Object.entries(readJson(copiesFile(owner), {})).map(([item, commits]) => ({ owner, item, commits })));
+const isText = buffer => !buffer.includes(0);
+const inside = (dir, item) => { const p = path.resolve(dir, item); if (path.relative(dir, p).startsWith('..') || p === path.resolve(dir)) throw new UserError(`"${item}" is not a path inside a source.`); return p; };
+
+// What changed in `from` since the copies were last in line and is not in `to` yet. Differences that `to` already had stay.
+function pendingChanges({ item, commits }, from, to, into, git) {
+  const dir = path.join(SOURCES, from), base = commits[from];
+  const raw = (commit, file) => { const r = spawnSync('git', ['show', `${commit}:${file}`], { cwd: dir, windowsHide: true, maxBuffer: 2 ** 28 }); return r.status === 0 ? r.stdout : null; };
+  // A copy names its own source in the paths to installed files.
+  const renamed = b => b && isText(b) ? Buffer.from(b.toString('utf8').replaceAll('\r\n', '\n').replaceAll(`sources/${from}/`, `sources/${to}/`)) : b;
+  const changed = git(dir, '-c', 'core.quotepath=off', 'diff', '--name-only', '--no-renames', base, 'HEAD', '--', item);
+  if (!changed.ok) throw new UserError(`${from}: can't compare ${item}: ${changed.reason}`);
+  const result = [];
+  for (const file of changed.out.split('\n').filter(Boolean)) {
+    const target = inside(into, file), found = fs.existsSync(target) ? fs.readFileSync(target) : null, crlf = !!found && isText(found) && found.includes('\r\n');
+    const ours = crlf ? Buffer.from(found.toString('utf8').replaceAll('\r\n', '\n')) : found, before = renamed(raw(base, file)), after = renamed(raw('HEAD', file));
+    const same = (a, b) => a === b || (!!a && !!b && a.equals(b)), add = (text, conflict = false) => result.push({ file, target, conflict, text: text && crlf ? Buffer.from(text.toString('utf8').replaceAll('\n', '\r\n')) : text });
+    if (same(ours, after) || (before && !ours)) continue; // already there, or left out of this copy on purpose
+    if (same(ours, before)) { add(after); continue; }
+    if (!after || !ours || ![ours, after, before ?? Buffer.alloc(0)].every(isText)) { add(null, true); continue; }
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'instruction-sync-'));
+    try {
+      const names = [['ours', ours], ['before', before ?? ''], ['after', after]].map(([n, text]) => { const f = path.join(temp, n); fs.writeFileSync(f, text); return f; });
+      const merged = spawnSync('git', ['merge-file', '-p', ...names], { windowsHide: true, maxBuffer: 2 ** 28 });
+      if (merged.status !== 0) add(null, true); else if (!same(merged.stdout, ours)) add(merged.stdout);
+    } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+  }
+  return result;
+}
+
+// Whether this machine has both sources, at a version that is not older than the one recorded.
+function comparable({ commits }, from, to, sources, git) {
+  return [from, to].every(name => sources.some(s => s.name === name)) && [from, to].every(name => {
+    const dir = path.join(SOURCES, name);
+    return git(dir, 'merge-base', '--is-ancestor', commits[name], 'HEAD').ok;
+  });
+}
+
+const directions = commits => Object.keys(commits).flatMap(from => Object.keys(commits).filter(to => to !== from).map(to => [from, to]));
+
+function checkCopies(sources, git, report) {
+  for (const copy of listCopies(sources)) for (const [from, to] of directions(copy.commits)) {
+    if (!comparable(copy, from, to, sources, git)) continue;
+    const changes = pendingChanges(copy, from, to, path.join(SOURCES, to), git);
+    if (changes.length) report.review(`${copy.item} changed in ${from}, and ${to} has a copy (${plural(changes.length, 'file')}). Run: instruction-sync copies merge ${copy.item} ${from} ${to}`);
+  }
+}
+
+function copies([action, item, from, to], into) {
+  const { sources } = readConfig(), git = gitRunner(false), all = listCopies(sources), head = name => git(path.join(SOURCES, name), 'rev-parse', 'HEAD').out;
+  const save = (owner, change) => { const entries = readJson(copiesFile(owner), {}); change(entries); writeFile(copiesFile(owner), JSON.stringify(Object.fromEntries(Object.entries(entries).sort(([a], [b]) => (a < b ? -1 : 1))), null, 2) + '\n'); };
+  const known = name => { if (!sources.some(s => s.name === name)) throw new UserError(`There is no source named "${name}".`); };
+  const find = () => all.find(c => c.item === item) ?? (() => { throw new UserError(`"${item}" is not in the list of copies.`); })();
+
+  if (!action) {
+    for (const c of all) console.log(`${c.item}: ${Object.keys(c.commits).join(', ')}`);
+    return 0;
+  }
+  if (action === 'add' && item && from && to) {
+    [from, to].forEach(known);
+    const owner = sources.findLast(s => s.push);
+    if (!owner) throw new UserError('This needs a source added with --push, to keep the list of copies.');
+    for (const name of [from, to]) if (!fs.existsSync(inside(path.join(SOURCES, name), item))) throw new UserError(`${name} has no ${item}.`);
+    save(owner, e => { e[item] = { ...e[item], [from]: head(from), [to]: head(to) }; });
+    console.log(`Recorded ${item} in ${show(copiesFile(owner))}.`);
+    return 0;
+  }
+  if (action === 'merge' && item && from && to) {
+    const copy = find();
+    [from, to].forEach(known);
+    if (!copy.commits[from] || !copy.commits[to]) throw new UserError(`${item} is not a copy between ${from} and ${to}.`);
+    if (!into && !sources.find(s => s.name === to).push) throw new UserError(`${to} is only downloaded here. Merge into a clone of it: add --into=<folder>`);
+    if (!comparable(copy, from, to, sources, git)) throw new UserError('The checkouts are older than the last merge. Sync first.');
+    const changes = pendingChanges(copy, from, to, path.resolve(into ?? path.join(SOURCES, to)), git), dir = path.join(SOURCES, from);
+    for (const { file, target, text, conflict } of changes) {
+      if (conflict) { console.log(`CONFLICT: ${file} was changed in both. Nothing was written. Put the change into ${target} yourself. See it: git -C "${dir}" diff ${copy.commits[from].slice(0, 10)} HEAD -- ${file}`); continue; }
+      if (text) { fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, text); } else fs.rmSync(target);
+      console.log(`${text ? 'updated' : 'deleted'} ${show(target)}`);
+    }
+    console.log(changes.length ? `Read the result. When ${to} has it, sync and run: instruction-sync copies done ${item}` : 'Nothing to merge.');
+    return changes.some(c => c.conflict) ? 1 : 0;
+  }
+  if (action === 'done' && !from) {
+    if (item) find();
+    for (const c of item ? [find()] : all) {
+      const names = Object.keys(c.commits);
+      if (!names.every(name => sources.some(s => s.name === name))) { if (item) throw new UserError(`This PC does not have all sources of ${item}.`); continue; }
+      const open = item ? null : directions(c.commits).find(([a, b]) => !comparable(c, a, b, sources, git) || pendingChanges(c, a, b, path.join(SOURCES, b), git).length);
+      if (open) { console.log(`Left open: ${c.item}, from ${open[0]} to ${open[1]}. To keep the difference, run: instruction-sync copies done ${c.item}`); continue; }
+      save(c.owner, e => { for (const name of names) e[c.item][name] = head(name); });
+    }
+    console.log('Recorded. The next sync pushes it.');
+    return 0;
+  }
+  throw new UserError('Usage: instruction-sync copies [add <path> <source> <source> | merge <path> <from> <to> [--into=<folder>] | done [<path>]]');
 }
 
 // ---- Commands
@@ -335,11 +437,13 @@ function sync({ background }) {
     reached[source.name] = ok ? now : last.reached?.[source.name];
   }
 
+  // `"install": false` in config.json: a source that this machine only compares copies with.
+  const installed = config.sources.filter(s => s.install !== false);
   const missing = config.sources.filter(s => !fs.existsSync(path.join(SOURCES, s.name)));
   if (missing.length) {
     report.problem(`Nothing was installed or changed, because ${missing.map(s => s.name).join(' and ')} could not be downloaded`);
   } else {
-    const left = leaveOut(config, report), skills = findSkills(config.sources, left, report), rules = buildRules(config.sources, left);
+    const left = leaveOut(installed, config, report), skills = findSkills(installed, left, report), rules = buildRules(installed, left);
     for (const client of CLIENTS.filter(c => fs.existsSync(c.home))) {
       // One locked or read-only file must not stop the rest.
       for (const step of [() => installSkills(client.skills, skills, report), () => installRules(client.rules, rules, report)]) {
@@ -348,7 +452,9 @@ function sync({ background }) {
     }
     const override = path.join(CODEX, 'AGENTS.override.md');
     if (fs.existsSync(override) && readText(override).trim()) report.problem(`${show(override)} makes Codex ignore AGENTS.md, so the rules don't reach it`);
-    try { checkOverrides(config.sources, git, name => reached[name] === now, report); } catch (e) { report.problem(e.message); }
+    for (const check of [() => checkOverrides(installed, git, name => reached[name] === now, report), () => checkCopies(config.sources, git, report)]) {
+      try { check(); } catch (e) { report.problem(e.message); }
+    }
   }
 
   const lasting = problems.filter(p => !temporary.includes(p)), notified = [...lasting, ...reviews];
@@ -372,18 +478,18 @@ function print({ notes = [], reviews = [], problems }) {
 
 function status() {
   const last = readJson(LAST_RUN, null);
-  for (const s of readConfig().sources) console.log(`${s.name}: ${s.url} (${s.push ? 'pull and push' : 'pull only'})`);
+  for (const s of readConfig().sources) console.log(`${s.name}: ${s.url} (${s.push ? 'pull and push' : 'pull only'}${s.install === false ? ', not installed' : ''})`);
   if (!last) { console.log('Never synced.'); return 0; }
   console.log(`Last sync: ${new Date(last.time).toLocaleString()}`);
   print(last);
   return last.problems.length ? 1 : 0;
 }
 
-function add(name, url, { push }) {
-  if (!name || !url) throw new UserError('Usage: instruction-sync add <name> <git-url> [--push]');
+function add(name, url, { push, install }) {
+  if (!name || !url) throw new UserError('Usage: instruction-sync add <name> <git-url> [--push] [--no-install]');
   const before = lstat(CONFIG) ? readText(CONFIG) : null;
   const config = readConfig();
-  config.sources.push({ name, url, ...(push && { push: true }) });
+  config.sources.push({ name, url, ...(push && { push: true }), ...(!install && { install: false }) });
   writeFile(CONFIG, JSON.stringify(config, null, 2) + '\n');
   try { readConfig(); } catch (e) { if (before === null) fs.unlinkSync(CONFIG); else writeFile(CONFIG, before); throw e; }
   console.log(`Sources, later ones win: ${config.sources.map(s => s.name).join(', ')}`);
@@ -426,16 +532,18 @@ function service(action, minutes = '30') {
 
 function main(argv) {
   const flags = argv.filter(a => a.startsWith('--')), [command = 'sync', ...args] = argv.filter(a => !a.startsWith('--'));
-  const unknown = flags.find(f => f !== (command === 'sync' ? '--background' : command === 'add' ? '--push' : null));
+  const allowed = { sync: ['--background'], add: ['--push', '--no-install'], copies: ['--into'] }[command] ?? [];
+  const unknown = flags.find(f => !allowed.includes(f.split('=')[0]));
   if (!unknown) switch (command) {
     case 'sync': return withLock(() => sync({ background: flags.includes('--background') }));
-    case 'add': return withLock(() => add(...args.slice(0, 2), { push: flags.includes('--push') }));
+    case 'add': return withLock(() => add(...args.slice(0, 2), { push: flags.includes('--push'), install: !flags.includes('--no-install') }));
+    case 'copies': return withLock(() => copies(args, flags.find(f => f.startsWith('--into='))?.slice('--into='.length)));
     case 'status': return status();
     case 'reviewed': return withLock(() => reviewed(args));
     case 'uninstall': return withLock(uninstall);
     case 'service': return service(...args);
   }
-  throw new UserError('Usage: instruction-sync [sync | add <name> <git-url> [--push] | status | reviewed [<source>/<path>[#<heading>]] | uninstall | service install [minutes] | service remove]');
+  throw new UserError('Usage: instruction-sync [sync | add <name> <git-url> [--push] [--no-install] | status | reviewed [<source>/<path>[#<heading>]] | copies [add | merge | done] | uninstall | service install [minutes] | service remove]');
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {

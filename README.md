@@ -14,7 +14,7 @@ skills/<name>/SKILL.md   plus any files the skill uses
 ```
 
 Other files are ignored. Typical sources are one repo shared by a team and one private repo per
-person. The tool never copies anything from one source to another.
+person. The tool copies something from one source to another only when you ask, with `copies merge`.
 
 ## Set up
 
@@ -84,14 +84,42 @@ change every sync prints a `REVIEW` line with the command that shows the differe
 
 The list is `overrides.json` in your last source with `--push`, so a review on one PC counts on all of them.
 
+## Copies in more than one source
+
+Sometimes two sources need the same skill or file, for example when your work PCs install the team's repo and your home PCs
+only your private one. Keep it at the same path in both, and record it once:
+
+```
+node sync.mjs copies add skills/code-review team private
+```
+
+From then on every sync prints a `REVIEW` line when one of the two changed and the other has not got the change. Nothing is
+copied by itself. To bring the change over, run the command from that line:
+
+```
+node sync.mjs copies merge skills/code-review team private
+```
+
+- **It is a merge, not an overwrite.** Lines that differ on purpose stay, and so does a file that one copy left out.
+  Paths such as `~/.instruction-sync/sources/team/` are changed to the other source's name.
+- **When both changed the same lines**, it writes nothing to that file and prints the command that shows the change.
+- **Read the result, then sync and run `copies done`.** That records both as in line. `copies done <path>` also accepts
+  a difference that is still open.
+- **Into a source without `--push`:** add `--into=<folder>` with a clone of it, and commit or open a pull request there.
+
+The list is `copies.json` in your last source with `--push`. A machine needs both sources to compare them. One that should
+not install the other source can still download it: `node sync.mjs add team <git-url> --no-install`, or `"install": false`
+in `config.json`.
+
 ## Commands
 
 | Command | |
 |---|---|
 | `sync` | The default. Exit code 1 means there is a problem to look at. |
 | `status` | The sources, and the notes, reviews and problems from the last sync. |
-| `add <name> <git-url> [--push]` | Adds a source. |
+| `add <name> <git-url> [--push] [--no-install]` | Adds a source. |
 | `reviewed [<source>/<path>[#<heading>]]` | Records what you override, at its current version. |
+| `copies` | The list of copies. Also `copies add`, `copies merge` and `copies done`, see above. |
 | `service install [minutes]` | Optional. Runs `sync` in the background, every 30 minutes by default. Windows only; elsewhere it prints a crontab line. |
 | `service remove` | Stops that. |
 | `uninstall` | Removes the links and rules. Checkouts stay, because they may hold unpushed work. |
