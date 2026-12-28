@@ -67,19 +67,35 @@ you have. A conflict is found before any file changes, so no conflict markers re
 It does not install hooks or check what a skill does. Anyone who can push to a source's main branch
 can change what your agents do, so protect that branch.
 
+## When something you override changes
+
+Your private rules and skills can override the team's. To hear when the team's version changes, record what you override:
+
+```
+node sync.mjs reviewed team/docs/testing.md#reproduce-before-fixing
+node sync.mjs reviewed team/skills/code-review
+```
+
+A target is a file, a skill folder, or one section of a Markdown file, named like its heading's link on GitHub. After a
+change every sync prints a `REVIEW` line with the command that shows the difference, until you compare the two and run
+`reviewed` for that target again. Without a target it marks everything as reviewed.
+
+The list is `overrides.json` in your last source with `--push`, so a review on one PC counts on all of them.
+
 ## Commands
 
 | Command | |
 |---|---|
 | `sync` | The default. Exit code 1 means there is a problem to look at. |
-| `status` | The sources, and the notes and problems from the last sync. |
+| `status` | The sources, and the notes, reviews and problems from the last sync. |
 | `add <name> <git-url> [--push]` | Adds a source. |
+| `reviewed [<source>/<path>[#<heading>]]` | Records what you override, at its current version. |
 | `service install [minutes]` | Optional. Runs `sync` in the background, every 30 minutes by default. Windows only; elsewhere it prints a crontab line. |
 | `service remove` | Stops that. |
 | `uninstall` | Removes the links and rules. Checkouts stay, because they may hold unpushed work. |
 
-The service opens no window and never asks for a sign-in. To hear about problems, add a command to
-`config.json`. It gets the message as its last argument, once per new problem. An unreachable
+The service opens no window and never asks for a sign-in. To hear about problems and changes to
+review, add a command to `config.json`. It gets the message as its last argument, once for each new one. An unreachable
 remote counts only after a day.
 
 ```json

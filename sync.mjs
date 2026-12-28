@@ -201,13 +201,16 @@ function ourLink(p) {
 
 function findSkills(sources, left, report) {
   const skills = new Map();
-  for (const { name: source } of sources) {
+  for (const { name: source, push } of sources) {
     const dir = path.join(SOURCES, source, 'skills');
     if (!fs.existsSync(dir)) continue;
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       if (!entry.isDirectory() || left.has(entry.name)) continue;
       if (!fs.existsSync(path.join(dir, entry.name, 'SKILL.md'))) { report.note(`${source}: skills/${entry.name} has no SKILL.md, so it was not installed`); continue; }
-      if (skills.has(entry.name)) report.note(`skill ${entry.name}: ${source} replaces ${skills.get(entry.name).source}`);
+      if (skills.has(entry.name)) {
+        const target = `${skills.get(entry.name).source}/skills/${entry.name}`, recorded = sources.some(s => s.push && target in readJson(overridesFile(s), {}));
+        report.note(`skill ${entry.name}: ${source} replaces ${skills.get(entry.name).source}${push && !recorded ? `. To hear when that one changes, run: instruction-sync reviewed ${target}` : ''}`);
+      }
       skills.set(entry.name, { source, target: path.join(dir, entry.name) });
     }
   }
@@ -229,6 +232,67 @@ function installSkills(dir, skills, report) {
     fs.symlinkSync(target, p, 'junction'); // junctions need no admin rights on Windows; ignored elsewhere
     report.change(`linked ${show(p)}`);
   }
+}
+
+// ---- What you override
+
+// `overrides.json` in a source with push: a rule file, section or skill of an earlier source that this one overrides, and
+// the commit at which somebody last compared the two. It is in the repo, so a review on one PC counts on all.
+const overridesFile = source => path.join(SOURCES, source.name, 'overrides.json');
+
+function section(text, slug) {
+  const lines = text.replaceAll('\r\n', '\n').split('\n');
+  let level = 0, start = -1, fenced = false;
+  for (const [i, line] of lines.entries()) {
+    if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
+    const [, marks, title] = (!fenced && /^(#{1,6})\s+(.+?)\s*#*$/.exec(line)) || [];
+    if (!marks) continue;
+    if (start >= 0 && marks.length <= level) return lines.slice(start, i).join('\n').trim();
+    if (start < 0 && title.toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-') === slug) { level = marks.length; start = i; }
+  }
+  return start < 0 ? null : lines.slice(start).join('\n').trim();
+}
+
+// Splits `<source>/<path>[#<heading>]`. Returns null when no source of this machine has that name.
+function parseTarget(target, sources) {
+  const [, name, file, slug] = /^([a-z0-9-]+)\/([^#]+?)\/?(?:#(.+))?$/.exec(target) ?? [];
+  if (!file || file.split('/').includes('..')) throw new UserError(`"${target}" is not of the form <source>/<path> or <source>/<path>#<heading>.`);
+  if (!sources.some(s => s.name === name)) return null;
+  const dir = path.join(SOURCES, name);
+  // What a commit has there: the ID of a file or folder, or the text of a section. Null when there is nothing.
+  const at = (git, commit) => { const r = git(dir, ...(slug ? ['show', `${commit}:${file}`] : ['rev-parse', '-q', '--verify', `${commit}:${file}`])); return !r.ok ? null : slug ? section(r.out, slug) : r.out; };
+  return { name, dir, file, at };
+}
+
+function checkOverrides(sources, git, reached, report) {
+  for (const source of sources.filter(s => s.push)) {
+    for (const [target, commit] of Object.entries(readJson(overridesFile(source), {}))) {
+      const t = parseTarget(target, sources);
+      if (!t) continue;
+      const known = git(t.dir, 'cat-file', '-e', `${commit}^{commit}`).ok;
+      // Reviewed on another PC, at a version that this one doesn't have yet.
+      if (known ? git(t.dir, 'merge-base', '--is-ancestor', 'HEAD', commit).ok : !reached(t.name)) continue;
+      const now = t.at(git, 'HEAD');
+      if (known && now === t.at(git, commit)) continue;
+      report.review(`${target} ${now === null ? 'is gone' : 'changed'}, and ${source.name} overrides it. ${known ? `Compare: git -C "${show(t.dir)}" diff ${commit.slice(0, 10)} HEAD -- ${t.file}. ` : ''}Then run: instruction-sync reviewed ${target}`);
+    }
+  }
+}
+
+function reviewed(targets) {
+  const { sources } = readConfig(), git = gitRunner(false), source = sources.findLast(s => s.push);
+  if (!source) throw new UserError('This needs a source added with --push, to keep the list of what you override.');
+  const entries = readJson(overridesFile(source), {});
+  for (const target of targets.length ? targets : Object.keys(entries)) {
+    const t = parseTarget(target, sources);
+    if (!t) { if (targets.length) throw new UserError(`"${target}": there is no source of that name.`); continue; }
+    if (t.at(git, 'HEAD') !== null) entries[target] = git(t.dir, 'rev-parse', 'HEAD').out;
+    else if (entries[target]) delete entries[target];
+    else throw new UserError(`"${target}" does not exist.`);
+  }
+  writeFile(overridesFile(source), JSON.stringify(Object.fromEntries(Object.entries(entries).sort(([a], [b]) => (a < b ? -1 : 1))), null, 2) + '\n');
+  console.log(`Recorded in ${show(overridesFile(source))}. The next sync pushes it.`);
+  return 0;
 }
 
 // ---- Commands
@@ -253,9 +317,9 @@ function sync({ background }) {
   if (!config.sources.length) throw new UserError('No sources yet. Add one: instruction-sync add <name> <git-url> [--push]');
   const last = readJson(LAST_RUN, {});
   const now = Date.now(), reached = {};
-  const changes = [], notes = [], problems = [], temporary = [];
+  const changes = [], notes = [], problems = [], reviews = [], temporary = [];
   const report = {
-    change: m => changes.push(m), note: m => notes.push(m), problem: m => problems.push(m),
+    change: m => changes.push(m), note: m => notes.push(m), problem: m => problems.push(m), review: m => reviews.push(m),
     // A laptop is often offline; that is worth a notification only after a day.
     offline: (name, m) => { problems.push(m); if (now - (last.reached?.[name] ?? 0) < DAY) temporary.push(m); },
   };
@@ -280,22 +344,25 @@ function sync({ background }) {
     }
     const override = path.join(CODEX, 'AGENTS.override.md');
     if (fs.existsSync(override) && readText(override).trim()) report.problem(`${show(override)} makes Codex ignore AGENTS.md, so the rules don't reach it`);
+    try { checkOverrides(config.sources, git, name => reached[name] === now, report); } catch (e) { report.problem(e.message); }
   }
 
-  const lasting = problems.filter(p => !temporary.includes(p));
-  if (background && config.notify && lasting.length && JSON.stringify(lasting) !== JSON.stringify(last.notified)) {
+  const lasting = problems.filter(p => !temporary.includes(p)), notified = [...lasting, ...reviews];
+  if (background && config.notify && notified.length && JSON.stringify(notified) !== JSON.stringify(last.notified)) {
     const [command, ...args] = config.notify;
-    spawnSync(command, [...args, `instruction-sync: ${plural(lasting.length, 'problem')}. Run instruction-sync status`], { windowsHide: true, stdio: 'ignore', timeout: 30_000 });
+    const what = [lasting.length && plural(lasting.length, 'problem'), reviews.length && `${plural(reviews.length, 'change')} to review`].filter(Boolean).join(' and ');
+    spawnSync(command, [...args, `instruction-sync: ${what}. Run instruction-sync status`], { windowsHide: true, stdio: 'ignore', timeout: 30_000 });
   }
-  writeFile(LAST_RUN, JSON.stringify({ time: now, reached, notes, problems, notified: lasting }, null, 2));
+  writeFile(LAST_RUN, JSON.stringify({ time: now, reached, notes, reviews, problems, notified }, null, 2));
   for (const c of changes) console.log(c);
-  print(notes, problems);
-  if (!changes.length && !problems.length) console.log('Up to date.');
+  print({ notes, reviews, problems });
+  if (!changes.length && !reviews.length && !problems.length) console.log('Up to date.');
   return problems.length ? 1 : 0;
 }
 
-function print(notes, problems) {
+function print({ notes = [], reviews = [], problems }) {
   for (const n of notes) console.log(`note: ${n}`);
+  for (const r of reviews) console.log(`REVIEW: ${r}`);
   for (const p of problems) console.log(`PROBLEM: ${p}`);
 }
 
@@ -304,7 +371,7 @@ function status() {
   for (const s of readConfig().sources) console.log(`${s.name}: ${s.url} (${s.push ? 'pull and push' : 'pull only'})`);
   if (!last) { console.log('Never synced.'); return 0; }
   console.log(`Last sync: ${new Date(last.time).toLocaleString()}`);
-  print(last.notes, last.problems);
+  print(last);
   return last.problems.length ? 1 : 0;
 }
 
@@ -323,7 +390,7 @@ function uninstall() {
   const problems = [], report = { change: m => console.log(m), note() {}, problem: m => problems.push(m) };
   for (const client of CLIENTS) { installSkills(client.skills, new Map(), report); installRules(client.rules, null, report); }
   console.log(`Removed the links and rules. Your checkouts are still in ${show(SOURCES)}.`);
-  print([], problems);
+  print({ problems });
   return problems.length ? 1 : 0;
 }
 
@@ -360,10 +427,11 @@ function main(argv) {
     case 'sync': return withLock(() => sync({ background: flags.includes('--background') }));
     case 'add': return withLock(() => add(...args.slice(0, 2), { push: flags.includes('--push') }));
     case 'status': return status();
+    case 'reviewed': return withLock(() => reviewed(args));
     case 'uninstall': return withLock(uninstall);
     case 'service': return service(...args);
   }
-  throw new UserError('Usage: instruction-sync [sync | add <name> <git-url> [--push] | status | uninstall | service install [minutes] | service remove]');
+  throw new UserError('Usage: instruction-sync [sync | add <name> <git-url> [--push] | status | reviewed [<source>/<path>[#<heading>]] | uninstall | service install [minutes] | service remove]');
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {
