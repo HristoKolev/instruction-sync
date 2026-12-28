@@ -21,6 +21,11 @@ person. The tool never copies anything from one source to another.
 Clone this repo and keep the folder: the service runs from it. To update the tool, pull.
 
 ```
+git clone https://github.com/HristoKolev/instruction-sync.git
+cd instruction-sync
+```
+
+```
 node sync.mjs add team <git-url>
 node sync.mjs add private <git-url> --push
 node sync.mjs
@@ -93,3 +98,7 @@ remote counts only after a day.
 
 `npm test` runs the command against real Git repos and temporary home folders. On Windows it also
 registers, runs and removes one test task.
+
+## License
+
+[MIT](LICENSE)
