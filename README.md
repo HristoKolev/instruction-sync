@@ -42,6 +42,8 @@ has a skill of the same name: in Claude Code your personal one would replace the
 "leaveOut": ["code-review", "game-modding.md"]
 ```
 
+To use only the skills of a source, leave out all its rule files. The rules then don't say that it is installed.
+
 - **Without `--push`** a source is only pulled. If an agent edits one of its files, the edit stays
   in your checkout and every sync reminds you. Commit it on a branch there, open a pull request and
   switch back to main; syncing that source waits until you do.

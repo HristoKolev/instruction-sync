@@ -65,6 +65,14 @@ test('a machine leaves out the skills and rule files that its config names', () 
   leave([]); ok(box.run()); assert.match(read(box.at('.claude/skills'), 'shared/SKILL.md'), /private/);
 });
 
+test('a source whose rules are all left out does not count as installed, its skills still are', () => {
+  const { box } = setup(); const file = box.at('.instruction-sync/config.json'), config = JSON.parse(read(file));
+  box.run(); fs.renameSync(box.checkout('team', 'rules/a.md'), box.checkout('team', 'rules/team.md')); config.leaveOut = ['team.md']; fs.writeFileSync(file, JSON.stringify(config));
+  ok(box.run());
+  for (const text of [box.claude(), box.codex()]) { assert.doesNotMatch(text, /Team instructions: installed|Team rule/); assert.match(text, /Private instructions: installed/); }
+  assert.ok(exists(box.at('.claude/skills/team-only')));
+});
+
 test('only installed clients are touched', () => {
   const { team } = setup(); const box = pc([['team', team.url]], { clients: ['.claude'] }); ok(box.run());
   assert.ok(!exists(box.at('.codex'))); assert.ok(!exists(box.at('.agents')));

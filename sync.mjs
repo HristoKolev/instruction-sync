@@ -150,7 +150,11 @@ function ruleFiles(name) {
 function buildRules(sources, left) {
   const title = name => name[0].toUpperCase() + name.slice(1);
   const list = sources.map(s => `- ${s.name}: \`${show(path.join(SOURCES, s.name))}\`${s.push ? '' : ' (changes need a pull request)'}`);
-  const body = sources.map(s => [`${title(s.name)} instructions: installed`, ...ruleFiles(s.name).filter(f => !left.has(path.basename(f))).map(f => readText(f).trim())].join('\n\n'));
+  const body = sources.flatMap(s => {
+    const files = ruleFiles(s.name), kept = files.filter(f => !left.has(path.basename(f)));
+    // Projects look for this line to know that a source's rules are loaded.
+    return files.length && !kept.length ? [] : [[`${title(s.name)} instructions: installed`, ...kept.map(f => readText(f).trim())].join('\n\n')];
+  });
   return [
     `The instructions in this block are installed from these folders. To change one, edit its file under \`rules/\` there, not here. If two conflict, the later one wins.\n\n${list.join('\n')}`,
     ...body,
