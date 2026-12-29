@@ -31,11 +31,22 @@ const lstat = p => fs.lstatSync(p, { throwIfNoEntry: false });
 const readText = p => fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, '').replaceAll('\r\n', '\n');
 const readJson = (p, fallback) => { try { return JSON.parse(readText(p)); } catch (e) { if (e.code === 'ENOENT') return fallback; throw new UserError(`Can't read ${show(p)}: ${e.message}`); } };
 
+// On Windows a rename fails while another program, such as a virus scanner, has the file or a file in the folder open.
+// That usually lasts a moment, so try again for about 10 seconds.
+function rename(from, to) {
+  for (let attempt = 1; ; attempt++) {
+    try { return fs.renameSync(from, to); } catch (e) {
+      if (process.platform !== 'win32' || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code) || attempt > 40) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+    }
+  }
+}
+
 function writeFile(p, text) {
   fs.mkdirSync(path.dirname(p), { recursive: true });
   const temp = `${p}.${process.pid}.tmp`;
   fs.writeFileSync(temp, text);
-  fs.renameSync(temp, p);
+  rename(temp, p);
 }
 
 // ---- Configuration
@@ -78,7 +89,7 @@ function updateSource({ name, url, push }, git, report) {
     // Line endings stay as committed, because skills can contain shell scripts.
     const r = git(ROOT, 'clone', '-q', '-c', 'core.autocrlf=false', '-c', 'core.longpaths=true', '--', url, temp);
     if (!r.ok) { fs.rmSync(temp, { recursive: true, force: true }); report.problem(`${name}: can't clone ${url}: ${r.reason}`); return false; }
-    fs.renameSync(temp, dir);
+    rename(temp, dir);
     return true;
   }
   const run = (...args) => git(dir, ...args);
