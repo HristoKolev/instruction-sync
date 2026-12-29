@@ -444,7 +444,9 @@ function sync({ background }) {
     report.problem(`Nothing was installed or changed, because ${missing.map(s => s.name).join(' and ')} could not be downloaded`);
   } else {
     const left = leaveOut(installed, config, report), skills = findSkills(installed, left, report), rules = buildRules(installed, left);
-    for (const client of CLIENTS.filter(c => fs.existsSync(c.home))) {
+    const clients = CLIENTS.filter(c => fs.existsSync(c.home));
+    if (installed.length && !clients.length) report.problem(`Nothing was installed, because neither Claude Code nor Codex was found (no ${show(CLAUDE)} or ${show(CODEX)}). Start one of them once, then sync again`);
+    for (const client of clients) {
       // One locked or read-only file must not stop the rest.
       for (const step of [() => installSkills(client.skills, skills, report), () => installRules(client.rules, rules, report)]) {
         try { step(); } catch (e) { report.problem(e.message); }

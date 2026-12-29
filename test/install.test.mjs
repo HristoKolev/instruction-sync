@@ -78,6 +78,14 @@ test('only installed clients are touched', () => {
   assert.ok(!exists(box.at('.codex'))); assert.ok(!exists(box.at('.agents')));
 });
 
+test('says so when it finds neither client, instead of calling that up to date', () => {
+  const { team } = setup(), box = pc([['team', team.url]], { clients: [] });
+  const first = box.run(); fails(first, /Nothing was installed, because neither Claude Code nor Codex was found/); assert.doesNotMatch(first.out, /Up to date/);
+  fails(box.run('status'), /neither Claude Code nor Codex was found/);
+  fs.mkdirSync(box.at('.claude')); ok(box.run()); assert.match(box.claude(), /Team rule/);
+  ok(pc([['team', team.url, '--no-install']], { clients: [] }).run());
+});
+
 test('shell scripts keep their line endings', () => {
   const { mine, box } = setup(); git(mine.dir, 'config', 'core.autocrlf', 'false'); mine.publish({ 'skills/shared/run.sh': 'echo 1\necho 2\n' });
   ok(box.run()); assert.equal(read(box.at('.claude/skills/shared/run.sh')), 'echo 1\necho 2\n');

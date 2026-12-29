@@ -59,7 +59,8 @@ To use only the skills of a source, leave out all its rule files. The rules then
 3. Writes the rules to `~/.claude/rules/instruction-sync.md` and to a marked block at the top of
    `~/.codex/AGENTS.md`. The block says `Team instructions: installed` for a source named `team`.
 
-A client that isn't installed is skipped. `CLAUDE_CONFIG_DIR` and `CODEX_HOME` are respected.
+A client that isn't installed is skipped, and a sync that finds neither reports that as a problem. Start a
+new client once, then sync again. `CLAUDE_CONFIG_DIR` and `CODEX_HOME` are respected.
 
 It leaves alone whatever it didn't create: your own skills, `CLAUDE.md`, settings, hooks, and your
 text in `AGENTS.md` outside the block. If something is in the way, or a rules block was edited by
