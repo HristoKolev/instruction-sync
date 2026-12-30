@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { TEMP, exists, fails, git, ok, pc, read, setup, write } from './helpers.mjs';
+import { TEMP, exists, fails, git, notifications, ok, pc, read, setup, write } from './helpers.mjs';
 
 test('installs both sources into both clients, private last and winning', () => {
   const { box } = setup();
@@ -79,14 +79,31 @@ test('a rule file that names hosts reaches only those machines, without its fron
   const hosts = v => `---\nhosts: ${v}\n---\n\n`;
   mine.publish({
     'rules/b.md': `${hosts(host.toUpperCase())}Rule by name.\n`, 'rules/c.md': `${hosts(`nowhere, ${host.slice(0, 3)}*`)}Rule by pattern.\n`,
-    'rules/d.md': `${hosts('nowhere')}Rule for others.\n`, 'rules/e.md': `${hosts(`${host}x, x${host}`)}Rule for longer names.\n`, 'rules/f.md': '---\npaths: x\n---\n\nhosts: nowhere\n',
+    'rules/d.md': `${hosts('nowhere')}Rule for others.\n`, 'rules/e.md': `${hosts(`${host}x, x${host}`)}Rule for longer names.\n`,
   });
   ok(box.run());
   for (const text of [box.claude(), box.codex()]) {
-    assert.match(text, /Private rule\.\n\nRule by name\.\n\nRule by pattern\.\n\n---\npaths: x\n---\n\nhosts: nowhere/); assert.doesNotMatch(text, /for others|for longer names/);
+    assert.match(text, /Private rule\.\n\nRule by name\.\n\nRule by pattern\./); assert.doesNotMatch(text, /for others|for longer names/);
   }
   mine.publish({ 'rules/d.md': `${hosts('')}Rule for nobody.\n` });
   fails(box.run(), /private\/rules\/d\.md names no host/); assert.doesNotMatch(box.claude(), /for nobody/); assert.match(box.claude(), /Rule by name/);
+});
+
+test('a rule file with front matter but no valid hosts line reaches no machine, and is reported', () => {
+  const { mine, box } = setup(), host = os.hostname();
+  const bad = { misspelled: `---\nhost: ${host}\n---`, capital: `---\nHosts: ${host}\n---`, other: '---\npaths: x\n---\n\nhosts: nowhere', empty: '---\n---', unclosed: `---\nhosts: ${host}`, space: `--- \nhosts: ${host}\n---` };
+  mine.publish({ ...Object.fromEntries(Object.entries(bad).map(([n, t]) => [`rules/${n}.md`, `${t}\n\nRule of ${n}.\n`])), 'rules/line.md': 'Rule above a line.\n\n---\n\nRule below it.\n' });
+  const r = box.run(); fails(r, /front matter/);
+  for (const n of Object.keys(bad)) { assert.match(r.out, new RegExp(`private/rules/${n}\\.md has front matter without a valid "hosts:" line, so no machine gets it`)); assert.ok(!box.claude().includes(`Rule of ${n}`), n); }
+  assert.match(box.claude(), /Private rule\.\n\nRule above a line\.\n\n---\n\nRule below it\./);
+});
+
+test('a rule file that cannot be read is left out, and everything else is installed', () => {
+  const { team, mine, box } = setup(), notified = notifications(box); ok(box.run());
+  mine.publish({ 'rules/a.md': 'New private rule.\n', 'rules/b.md/x.txt': 'A folder with the name of a rule file.\n' }); team.publish({ 'rules/a.md': 'New team rule.\n' });
+  fails(box.run('sync', '--background'), /private\/rules\/b\.md can't be read, so it was left out/);
+  for (const text of [box.claude(), box.codex()]) assert.match(text, /New team rule\.[^]*New private rule\./);
+  assert.equal(notified().length, 1); fails(box.run('status'), /b\.md can't be read/);
 });
 
 test('only installed clients are touched', () => {

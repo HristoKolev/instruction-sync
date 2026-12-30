@@ -24,6 +24,8 @@ const CLIENTS = [
 ];
 
 class UserError extends Error {}
+// The files of a checkout are not a version that anybody released, so its rules must not be installed.
+class UnsafeCheckout extends UserError {}
 
 const show = p => p.startsWith(HOME + path.sep) ? `~/${path.relative(HOME, p).replaceAll('\\', '/')}` : p;
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
@@ -53,7 +55,7 @@ function writeFile(p, text) {
 
 function readConfig() {
   const config = readJson(CONFIG, { sources: [] });
-  if (!Array.isArray(config.sources)) throw new UserError(`${show(CONFIG)} needs a "sources" list.`);
+  if (!Array.isArray(config?.sources)) throw new UserError(`${show(CONFIG)} needs a "sources" list.`);
   const names = new Set(), urls = new Set();
   for (const { name, url } of config.sources) {
     if (!/^[a-z0-9][a-z0-9-]*$/.test(name ?? '')) throw new UserError(`Source name "${name}" may only use lowercase letters, digits and dashes.`);
@@ -99,10 +101,12 @@ function updateSource({ name, url, push }, git, report) {
   const actual = must('no remote', 'config', 'remote.origin.url');
   if (actual !== url) throw new UserError(`${name}: ${show(dir)} was cloned from ${actual}, not ${url}. Move that folder away to clone again.`);
   const gitDir = must('not a Git checkout', 'rev-parse', '--absolute-git-dir');
-  if (['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply'].some(f => fs.existsSync(path.join(gitDir, f)))) throw new UserError(`${name}: a merge or rebase is unfinished in ${show(dir)}`);
+  if (['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply'].some(f => fs.existsSync(path.join(gitDir, f))) || run('ls-files', '--unmerged').out) {
+    throw new UnsafeCheckout(`${name}: a merge or rebase is unfinished in ${show(dir)}, so it was not updated and its rules stay as installed. Finish or abort it. Next time merge in a clone of your own, because agents read this folder`);
+  }
   const branch = run('symbolic-ref', '--short', 'HEAD').out || 'no branch';
   const main = run('symbolic-ref', '--short', 'refs/remotes/origin/HEAD').out.replace(/^origin\//, '');
-  if (main && branch !== main) throw new UserError(`${name}: ${show(dir)} is on ${branch}, not ${main}, so it was not updated`);
+  if (main && branch !== main) throw new UnsafeCheckout(`${name}: ${show(dir)} is on ${branch}, not ${main}, so it was not updated and its rules stay as installed`);
 
   if (push) {
     must("can't stage changes", 'add', '-A');
@@ -121,7 +125,7 @@ function updateSource({ name, url, push }, git, report) {
   let [ahead, behind] = count();
   if (behind && ahead && push) {
     const trial = run('merge-tree', '--write-tree', 'HEAD', '@{u}');
-    if (trial.status === 1) throw new UserError(`${name}: changes on this PC conflict with changes from another PC. Merge them in ${show(dir)}`);
+    if (trial.status === 1) throw new UserError(`${name}: changes on this PC conflict with changes from another PC. Merge them in a clone of your own, because agents read ${show(dir)}: git clone ${url} <folder>, then git -C <folder> pull --no-rebase "${dir}" HEAD. Solve the conflict there, commit, push and sync again`);
     if (!trial.ok) throw new UserError(`${name}: can't check for conflicts: ${trial.reason}`);
     const merged = run('merge', '-q', '--no-edit', '@{u}');
     if (!merged.ok) { run('merge', '--abort'); throw new UserError(`${name}: can't merge: ${merged.reason}`); } // for example, signing failed
@@ -159,26 +163,38 @@ function ruleFiles(name) {
 }
 
 // `hosts: agent*-linux, my-pc` in the front matter of a rule file: only these machines get it. Null on the others.
+// Any other front matter is probably a typing error in that line, so no machine gets the file.
 function ruleText(file, report) {
-  const text = readText(file), front = /^---\n([\s\S]*?)\n---(\n|$)/.exec(text), hosts = front && /^hosts:(.*)$/m.exec(front[1]);
-  if (!hosts) return text.trim();
+  let text;
+  try { text = readText(file); } catch (e) { report.problem(`${show(file)} can't be read, so it was left out: ${e.message}`); return null; }
+  const front = /^---\n([\s\S]*?)\n---(\n|$)/.exec(text), hosts = front && /^hosts:(.*)$/m.exec(front[1]);
+  if (!hosts) {
+    if (!/^\s*---[ \t]*(\n|$)/.test(text)) return text.trim();
+    report.problem(`${show(file)} has front matter without a valid "hosts:" line, so no machine gets it`);
+    return null;
+  }
   const names = hosts[1].replace(/[[\]"']/g, '').split(',').map(n => n.trim()).filter(Boolean);
   if (!names.length) report.problem(`${show(file)} names no host after "hosts:", so no machine gets it`);
   const here = names.some(n => new RegExp(`^${n.replace(/[.+?^${}()|\\]/g, '\\$&').replaceAll('*', '.*')}$`, 'i').test(os.hostname()));
   return here ? text.slice(front[0].length).trim() : null;
 }
 
-function buildRules(sources, left, report) {
+// The rules of each source, as they go into the block. A source in `unsafe` keeps those of the last run, in `before`.
+function readRules(sources, left, unsafe, before, report) {
   const title = name => name[0].toUpperCase() + name.slice(1);
-  const list = sources.map(s => `- ${s.name}: \`${show(path.join(SOURCES, s.name))}\`${s.push ? '' : ' (changes need a pull request)'}`);
-  const body = sources.flatMap(s => {
-    const files = ruleFiles(s.name), kept = files.filter(f => !left.has(path.basename(f))).map(f => ruleText(f, report)).filter(t => t !== null);
+  return Object.fromEntries(sources.flatMap(({ name }) => {
+    if (unsafe.has(name)) return name in before ? [[name, before[name]]] : [];
+    const files = ruleFiles(name), kept = files.filter(f => !left.has(path.basename(f))).map(f => ruleText(f, report)).filter(t => t !== null);
     // Projects look for this line to know that a source's rules are loaded.
-    return files.length && !kept.length ? [] : [[`${title(s.name)} instructions: installed`, ...kept].join('\n\n')];
-  });
+    return [[name, files.length && !kept.length ? null : [`${title(name)} instructions: installed`, ...kept].join('\n\n')]];
+  }));
+}
+
+function buildRules(sources, rules) {
+  const list = sources.map(s => `- ${s.name}: \`${show(path.join(SOURCES, s.name))}\`${s.push ? '' : ' (changes need a pull request)'}`);
   return [
     `The instructions in this block are installed from these folders. To change one, edit its file under \`rules/\` there, not here. If two conflict, the later one wins.\n\n${list.join('\n')}`,
-    ...body,
+    ...sources.map(s => rules[s.name]).filter(t => t !== null),
   ].join('\n\n') + '\n';
 }
 
@@ -443,11 +459,35 @@ function withLock(action) {
   try { return action(); } finally { fs.rmSync(LOCK, { force: true }); }
 }
 
+// Records a run for `status`. A background run also tells the user, once for each new list of problems and reviews. A run
+// by hand leaves `notified` alone: whoever started it may not pass the problems on.
+function finish(run, { background, notify, last, temporary = [] }) {
+  const lasting = run.problems.filter(p => !temporary.includes(p)), open = [...lasting, ...run.reviews];
+  // First the record: if that fails, a message would come again with every run.
+  writeFile(LAST_RUN, JSON.stringify({ ...run, notify, notified: background ? open : last.notified }, null, 2));
+  if (!background || !notify || !open.length || JSON.stringify(open) === JSON.stringify(last.notified)) return;
+  const [command, ...args] = notify;
+  const what = [lasting.length && plural(lasting.length, 'problem'), run.reviews.length && `${plural(run.reviews.length, 'change')} to review`].filter(Boolean).join(' and ');
+  spawnSync(command, [...args, `instruction-sync: ${what}. Run instruction-sync status`], { windowsHide: true, stdio: 'ignore', timeout: 30_000 });
+}
+
+// Nobody sees the output of a background run, so an error that stops it is recorded and notified like any other problem.
+function syncInBackground() {
+  try { return sync({ background: true }); } catch (e) {
+    let last = {}, notify;
+    try { last = readJson(LAST_RUN, {}) ?? {}; } catch { /* this run replaces it */ }
+    try { notify = readJson(CONFIG, {})?.notify; } catch { /* the last run knew it */ }
+    finish({ time: Date.now(), reached: last.reached, rules: last.rules, notes: [], reviews: last.reviews ?? [], problems: [`The sync stopped: ${e.message}`] }, { background: true, notify: notify ?? last.notify, last });
+    throw e;
+  }
+}
+
 function sync({ background }) {
   const config = readConfig();
   if (!config.sources.length) throw new UserError('No sources yet. Add one: instruction-sync add <name> <git-url> [--push]');
   const last = readJson(LAST_RUN, {});
-  const now = Date.now(), reached = {};
+  const now = Date.now(), reached = {}, unsafe = new Set();
+  let rules = last.rules;
   const changes = [], notes = [], problems = [], reviews = [], temporary = [];
   const report = {
     change: m => changes.push(m), note: m => notes.push(m), problem: m => problems.push(m), review: m => reviews.push(m),
@@ -458,7 +498,7 @@ function sync({ background }) {
   const git = gitRunner(background);
   for (const source of config.sources) {
     let ok = false;
-    try { ok = updateSource(source, git, report); } catch (e) { report.problem(e.message); }
+    try { ok = updateSource(source, git, report); } catch (e) { report.problem(e.message); if (e instanceof UnsafeCheckout) unsafe.add(source.name); }
     reached[source.name] = ok ? now : last.reached?.[source.name];
   }
 
@@ -468,12 +508,15 @@ function sync({ background }) {
   if (missing.length) {
     report.problem(`Nothing was installed or changed, because ${missing.map(s => s.name).join(' and ')} could not be downloaded`);
   } else {
-    const left = leaveOut(installed, config, report), skills = findSkills(installed, left, report), rules = buildRules(installed, left, report);
+    const left = leaveOut(installed, config, report), skills = findSkills(installed, left, report);
+    rules = readRules(installed, left, unsafe, last.rules ?? {}, report);
+    const unknown = installed.filter(s => !(s.name in rules)).map(s => s.name), block = unknown.length ? null : buildRules(installed, rules);
+    if (unknown.length) report.problem(`No rules were changed, because there is no record of the last good rules of ${unknown.join(' and ')}`);
     const clients = CLIENTS.filter(c => fs.existsSync(c.home));
     if (installed.length && !clients.length) report.problem(`Nothing was installed, because neither Claude Code nor Codex was found (no ${show(CLAUDE)} or ${show(CODEX)}). Start one of them once, then sync again`);
     for (const client of clients) {
       // One locked or read-only file must not stop the rest.
-      for (const step of [() => installSkills(client.skills, skills, report), () => installRules(client.rules, rules, report)]) {
+      for (const step of [() => installSkills(client.skills, skills, report), () => block && installRules(client.rules, block, report)]) {
         try { step(); } catch (e) { report.problem(e.message); }
       }
     }
@@ -484,13 +527,7 @@ function sync({ background }) {
     }
   }
 
-  const lasting = problems.filter(p => !temporary.includes(p)), notified = [...lasting, ...reviews];
-  if (background && config.notify && notified.length && JSON.stringify(notified) !== JSON.stringify(last.notified)) {
-    const [command, ...args] = config.notify;
-    const what = [lasting.length && plural(lasting.length, 'problem'), reviews.length && `${plural(reviews.length, 'change')} to review`].filter(Boolean).join(' and ');
-    spawnSync(command, [...args, `instruction-sync: ${what}. Run instruction-sync status`], { windowsHide: true, stdio: 'ignore', timeout: 30_000 });
-  }
-  writeFile(LAST_RUN, JSON.stringify({ time: now, reached, notes, reviews, problems, notified }, null, 2));
+  finish({ time: now, reached, rules, notes, reviews, problems }, { background, notify: config.notify, last, temporary });
   for (const c of changes) console.log(c);
   print({ notes, reviews, problems });
   if (!changes.length && !reviews.length && !problems.length) console.log('Up to date.');
@@ -562,7 +599,7 @@ function main(argv) {
   const allowed = { sync: ['--background'], add: ['--push', '--no-install'], copies: ['--into'] }[command] ?? [];
   const unknown = flags.find(f => !allowed.includes(f.split('=')[0]));
   if (!unknown) switch (command) {
-    case 'sync': return withLock(() => sync({ background: flags.includes('--background') }));
+    case 'sync': return withLock(() => flags.includes('--background') ? syncInBackground() : sync({ background: false }));
     case 'add': return withLock(() => add(...args.slice(0, 2), { push: flags.includes('--push'), install: !flags.includes('--no-install') }));
     case 'copies': return withLock(() => copies(args, flags.find(f => f.startsWith('--into='))?.slice('--into='.length)));
     case 'status': return status();
