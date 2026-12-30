@@ -110,18 +110,22 @@ node sync.mjs copies add skills/code-review team private
 ```
 
 From then on every sync prints a `REVIEW` line when one of the two changed and the other has not got the change. Nothing is
-copied by itself. To bring the change over, run the command from that line:
+copied by itself. To bring the change over, merge it into a clone of the other source:
 
 ```
-node sync.mjs copies merge skills/code-review team private
+git clone <git-url of private> <folder>
+node sync.mjs copies merge skills/code-review team private --into=<folder>
 ```
+
+Read the result in `<folder>` and take out what does not belong in that source. Commit and push it there, or open a pull
+request. Then sync and run `node sync.mjs copies done`, which records both as in line.
 
 - **It is a merge, not an overwrite.** Lines that differ on purpose stay, and so does a file that one copy left out.
   Paths such as `~/.instruction-sync/sources/team/` are changed to the other source's name.
 - **When both changed the same lines**, it writes nothing to that file and prints the command that shows the change.
-- **Read the result, then sync and run `copies done`.** That records both as in line. `copies done <path>` also accepts
-  a difference that is still open.
-- **Into a source without `--push`:** add `--into=<folder>` with a clone of it, and commit or open a pull request there.
+- **It never merges into `~/.instruction-sync/sources/`.** With `--push`, the next sync would publish the result from there
+  before anybody has read it, and Git keeps a published text also after you remove it.
+- **To keep a difference that is still open,** run `copies done <path>`. It records both as in line without a check.
 
 The list is `copies.json` in your last source with `--push`. A machine needs both sources to compare them. One that should
 not install the other source can still download it: `node sync.mjs add team <git-url> --no-install`, or `"install": false`

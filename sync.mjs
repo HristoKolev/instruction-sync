@@ -326,6 +326,7 @@ function reviewed(targets) {
 // the commit at which the copies were last brought in line. `"skills/x": { "team": "<commit>", "private": "<commit>" }`
 const copiesFile = source => path.join(SOURCES, source.name, 'copies.json');
 const listCopies = sources => sources.filter(s => s.push).flatMap(owner => Object.entries(readJson(copiesFile(owner), {})).map(([item, commits]) => ({ owner, item, commits })));
+const within = (dir, p) => { const relative = path.relative(dir, p); return !relative.startsWith('..') && !path.isAbsolute(relative); }; // another drive gives an absolute path
 const isText = buffer => !buffer.includes(0);
 const inside = (dir, item) => { const p = path.resolve(dir, item); if (path.relative(dir, p).startsWith('..') || p === path.resolve(dir)) throw new UserError(`"${item}" is not a path inside a source.`); return p; };
 
@@ -369,7 +370,7 @@ function checkCopies(sources, git, report) {
   for (const copy of listCopies(sources)) for (const [from, to] of directions(copy.commits)) {
     if (!comparable(copy, from, to, sources, git)) continue;
     const changes = pendingChanges(copy, from, to, path.join(SOURCES, to), git);
-    if (changes.length) report.review(`${copy.item} changed in ${from}, and ${to} has a copy (${plural(changes.length, 'file')}). Run: instruction-sync copies merge ${copy.item} ${from} ${to}`);
+    if (changes.length) report.review(`${copy.item} changed in ${from}, and ${to} has a copy (${plural(changes.length, 'file')}). Merge it into a clone of ${to}: instruction-sync copies merge ${copy.item} ${from} ${to} --into=<folder>`);
   }
 }
 
@@ -396,15 +397,18 @@ function copies([action, item, from, to], into) {
     const copy = find();
     [from, to].forEach(known);
     if (!copy.commits[from] || !copy.commits[to]) throw new UserError(`${item} is not a copy between ${from} and ${to}.`);
-    if (!into && !sources.find(s => s.name === to).push) throw new UserError(`${to} is only downloaded here. Merge into a clone of it: add --into=<folder>`);
+    const { url, push } = sources.find(s => s.name === to), folder = into && path.resolve(into);
+    if (folder && !fs.existsSync(folder)) throw new UserError(`There is no folder ${folder}.`);
+    // Never into the checkout itself: agents read it, and with push the next sync publishes whatever is there.
+    if (!folder || within(fs.realpathSync.native(path.join(SOURCES, to)), fs.realpathSync.native(folder))) throw new UserError(`${push ? 'The next sync would publish the result before anybody has read it' : `${to} is only downloaded here`}. Merge into a clone of ${to}: git clone ${url} <folder>, then run this again with --into=<folder>. Read the result, commit and push it there, then sync.`);
     if (!comparable(copy, from, to, sources, git)) throw new UserError('The checkouts are older than the last merge. Sync first.');
-    const changes = pendingChanges(copy, from, to, path.resolve(into ?? path.join(SOURCES, to)), git), dir = path.join(SOURCES, from);
+    const changes = pendingChanges(copy, from, to, folder, git), dir = path.join(SOURCES, from);
     for (const { file, target, text, conflict } of changes) {
       if (conflict) { console.log(`CONFLICT: ${file} was changed in both. Nothing was written. Put the change into ${target} yourself. See it: git -C "${dir}" diff ${copy.commits[from].slice(0, 10)} HEAD -- ${file}`); continue; }
       if (text) { fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, text); } else fs.rmSync(target);
       console.log(`${text ? 'updated' : 'deleted'} ${show(target)}`);
     }
-    console.log(changes.length ? `Read the result. When ${to} has it, sync and run: instruction-sync copies done ${item}` : 'Nothing to merge.');
+    console.log(changes.length ? `Read the result, then commit and push it in ${show(folder)}${push ? '' : ', or open a pull request'}. When ${to} has it, sync and run: instruction-sync copies done ${item}` : 'Nothing to merge.');
     return changes.some(c => c.conflict) ? 1 : 0;
   }
   if (action === 'done' && !from) {

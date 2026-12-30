@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { TEMP, exists, git, ok, pc, read, remote, skill } from './helpers.mjs';
+import { TEMP, clone, exists, git, ok, pc, read, remote, skill } from './helpers.mjs';
 
 const ITEM = 'skills/shared', FILE = 'skills/shared/SKILL.md';
 const text = (first, last, source) => skill('shared', `${first}\n\nRead ~/.instruction-sync/sources/${source}/docs/x.md.\n\n1\n\n2\n\n3\n\n${last}`);
@@ -14,6 +14,7 @@ function setupCopies() {
   ok(box.run()); ok(box.run('copies', 'add', ITEM, 'team', 'private')); ok(box.run());
   return { team, mine, box, change: (name, files) => ({ team, private: mine })[name].publish(files) };
 }
+const publish = dir => { git(dir, 'add', '-A'); git(dir, 'commit', '-qm', 'Merge the copy'); git(dir, 'push', '-q'); };
 
 test('a source with --no-install is downloaded, but not installed', () => {
   const { box } = setupCopies();
@@ -23,10 +24,10 @@ test('a source with --no-install is downloaded, but not installed', () => {
 });
 
 test('says when a copy is behind, merges the change and keeps the differences', () => {
-  const { team, box } = setupCopies(); assert.doesNotMatch(box.run().out, /REVIEW/);
+  const { team, mine, box } = setupCopies(); assert.doesNotMatch(box.run().out, /REVIEW/);
   team.publish({ ...text('First, better.', 'Last.', 'team'), 'skills/shared/new.md': 'New.\n', 'skills/shared/left-out.md': 'Changed.\n' });
-  assert.match(box.run().out, /REVIEW: skills\/shared changed in team, and private has a copy \(2 files\)\. Run: instruction-sync copies merge skills\/shared team private/);
-  ok(box.run('copies', 'merge', ITEM, 'team', 'private'));
+  assert.match(box.run().out, /REVIEW: skills\/shared changed in team, and private has a copy \(2 files\)\. Merge it into a clone of private: instruction-sync copies merge skills\/shared team private --into=<folder>/);
+  const dir = clone(mine.url); ok(box.run('copies', 'merge', ITEM, 'team', 'private', `--into=${dir}`)); publish(dir); ok(box.run());
   assert.equal(read(box.checkout('private', FILE)), Object.values(text('First, better.', 'My own last.', 'private'))[0]);
   assert.equal(read(box.checkout('private', 'skills/shared/new.md')), 'New.\n'); assert.ok(!exists(box.checkout('private', 'skills/shared/left-out.md')));
   const synced = box.run(); ok(synced); assert.doesNotMatch(synced.out, /REVIEW/);
@@ -34,39 +35,57 @@ test('says when a copy is behind, merges the change and keeps the differences', 
 
   // The next change of the same line is no conflict, because the copies were recorded as in line.
   team.publish(text('First, best.', 'Last.', 'team')); assert.match(box.run().out, /REVIEW/);
-  ok(box.run('copies', 'merge', ITEM, 'team', 'private')); assert.match(read(box.checkout('private', FILE)), /First, best\.[^]*My own last\./);
+  git(dir, 'pull', '-q'); ok(box.run('copies', 'merge', ITEM, 'team', 'private', `--into=${dir}`)); assert.match(read(dir, FILE), /First, best\.[^]*My own last\./);
+});
+
+test('a merge never writes into the folder that the next sync publishes', () => {
+  const { team, mine, box } = setupCopies();
+  team.publish(text('First, better.', 'Last.', 'team')); ok(box.run());
+  const before = read(box.checkout('private', FILE)), published = git(mine.url, 'rev-parse', 'main');
+  const merge = (...into) => box.run('copies', 'merge', ITEM, 'team', 'private', ...into);
+  const refused = merge(); assert.equal(refused.code, 2);
+  for (const part of ['The next sync would publish the result', `git clone ${mine.url} <folder>`, '--into=<folder>']) assert.ok(refused.out.includes(part), refused.out);
+  const link = path.join(TEMP, 'link-to-private'); fs.symlinkSync(box.checkout('private'), link, 'junction');
+  for (const live of [box.checkout('private'), box.checkout('private', 'skills'), link]) { const r = merge(`--into=${live}`); assert.equal(r.code, 2, r.out); assert.match(r.out, /would publish the result/); }
+  // A shell passes the ~ of --into=~/x on as it is.
+  const missing = merge('--into=~/clone'); assert.equal(missing.code, 2, missing.out); assert.match(missing.out, /There is no folder/);
+  ok(box.run()); assert.equal(read(box.checkout('private', FILE)), before); assert.equal(git(mine.url, 'rev-parse', 'main'), published);
+
+  const dir = clone(mine.url), merged = merge(`--into=${dir}`); ok(merged); assert.match(merged.out, /Read the result, then commit and push it in /);
+  assert.match(read(dir, FILE), /First, better\.[^]*My own last\./); assert.equal(read(box.checkout('private', FILE)), before);
 });
 
 test('merges back into a clone of a source that is only downloaded', () => {
   const { team, mine, box } = setupCopies(); mine.pull();
   mine.publish(text('First, from home.', 'My own last.', 'private'));
   assert.match(box.run().out, /REVIEW: skills\/shared changed in private, and team has a copy \(1 file\)/);
-  const refused = box.run('copies', 'merge', ITEM, 'private', 'team'); assert.equal(refused.code, 2); assert.match(refused.out, /--into=/);
-  const clone = path.join(TEMP, `clone-${path.basename(team.dir)}`); git(TEMP, 'clone', '-q', team.url, clone); // with CRLF
-  assert.match(read(clone, FILE), /\r\n/);
-  ok(box.run('copies', 'merge', ITEM, 'private', 'team', `--into=${clone}`));
-  assert.equal(read(clone, FILE).replaceAll('\r\n', '\n'), Object.values(text('First, from home.', 'Last.', 'team'))[0]);
-  assert.doesNotMatch(read(clone, FILE), /[^\r]\n/);
-  git(clone, 'commit', '-qam', 'Merge the copy'); git(clone, 'push', '-q');
+  const refused = box.run('copies', 'merge', ITEM, 'private', 'team'); assert.equal(refused.code, 2); assert.match(refused.out, /only downloaded here.*--into=/);
+  assert.equal(box.run('copies', 'merge', ITEM, 'private', 'team', `--into=${box.checkout('team')}`).code, 2);
+  const dir = clone(team.url); // with CRLF
+  assert.match(read(dir, FILE), /\r\n/);
+  ok(box.run('copies', 'merge', ITEM, 'private', 'team', `--into=${dir}`));
+  assert.equal(read(dir, FILE).replaceAll('\r\n', '\n'), Object.values(text('First, from home.', 'Last.', 'team'))[0]);
+  assert.doesNotMatch(read(dir, FILE), /[^\r]\n/);
+  publish(dir);
   const synced = box.run(); ok(synced); assert.doesNotMatch(synced.out, /REVIEW/);
 });
 
 test('a conflict writes nothing, and the difference can be kept', () => {
   const { team, mine, box } = setupCopies(); mine.pull();
   team.publish(text('Team version.', 'Last.', 'team')); mine.publish(text('My version.', 'My own last.', 'private')); ok(box.run());
-  const before = read(box.checkout('private', FILE)), r = box.run('copies', 'merge', ITEM, 'team', 'private');
-  assert.equal(r.code, 1); assert.match(r.out, /CONFLICT: skills\/shared\/SKILL\.md/); assert.equal(read(box.checkout('private', FILE)), before);
+  const dir = clone(mine.url), before = read(dir, FILE), r = box.run('copies', 'merge', ITEM, 'team', 'private', `--into=${dir}`);
+  assert.equal(r.code, 1); assert.match(r.out, /CONFLICT: skills\/shared\/SKILL\.md/); assert.equal(read(dir, FILE), before);
   assert.match(git(box.checkout('team'), ...r.out.match(/git -C ".+?" (.+)/)[1].split(' ')), /\+Team version\./);
   assert.match(box.run('copies', 'done').out, /Left open: skills\/shared/); assert.match(box.run().out, /REVIEW/);
   ok(box.run('copies', 'done', ITEM)); assert.doesNotMatch(box.run().out, /REVIEW/);
 });
 
 test('a file deleted in one place is deleted in the copy, unless it was changed there', () => {
-  const { team, box } = setupCopies(); fs.rmSync(path.join(team.dir, 'skills/shared/notes.md')); team.publish({});
-  ok(box.run()); ok(box.run('copies', 'merge', ITEM, 'team', 'private')); assert.ok(!exists(box.checkout('private', 'skills/shared/notes.md')));
-  const other = setupCopies(); fs.writeFileSync(other.box.checkout('private', 'skills/shared/notes.md'), 'Mine.\n');
+  const { team, mine, box } = setupCopies(); fs.rmSync(path.join(team.dir, 'skills/shared/notes.md')); team.publish({});
+  const dir = clone(mine.url); ok(box.run()); ok(box.run('copies', 'merge', ITEM, 'team', 'private', `--into=${dir}`)); assert.ok(!exists(dir, 'skills/shared/notes.md'));
+  const other = setupCopies(), changed = clone(other.mine.url); fs.writeFileSync(path.join(changed, 'skills/shared/notes.md'), 'Mine.\n');
   fs.rmSync(path.join(other.team.dir, 'skills/shared/notes.md')); other.team.publish({}); ok(other.box.run());
-  assert.equal(other.box.run('copies', 'merge', ITEM, 'team', 'private').code, 1); assert.equal(read(other.box.checkout('private', 'skills/shared/notes.md')), 'Mine.\n');
+  assert.equal(other.box.run('copies', 'merge', ITEM, 'team', 'private', `--into=${changed}`).code, 1); assert.equal(read(changed, 'skills/shared/notes.md'), 'Mine.\n');
 });
 
 test('a PC without both sources stays quiet, and wrong input is rejected', () => {

@@ -30,6 +30,8 @@ export function remote(files) {
   publish(files);
   return { dir, url: bare, publish, pull: () => git(dir, 'pull', '-q') };
 }
+// A clone that somebody makes to work on a source outside the folder that the agents read.
+export const clone = url => { const dir = path.join(TEMP, `clone-${++n}`); git(TEMP, 'clone', '-q', url, dir); return dir; };
 export function pc(sources, { clients = ['.claude', '.codex'] } = {}) {
   const home = path.join(TEMP, `home-${++n}`);
   for (const c of clients) fs.mkdirSync(path.join(home, c), { recursive: true });
@@ -37,6 +39,12 @@ export function pc(sources, { clients = ['.claude', '.codex'] } = {}) {
   for (const [name, url, ...flags] of sources) assert.equal(run('add', name, url, ...flags).code, 0);
   const at = (...p) => path.join(home, ...p);
   return { home, at, run, checkout: (name, ...p) => at('.instruction-sync/sources', name, ...p), claude: () => read(home, '.claude/rules/instruction-sync.md'), codex: () => read(home, '.codex/AGENTS.md') };
+}
+// Lets the box write its notifications to a file, and returns a function that reads them.
+export function notifications(box) {
+  const log = box.at('notified.txt'), file = box.at('.instruction-sync/config.json'), config = JSON.parse(read(file));
+  config.notify = [process.execPath, '-e', 'require("fs").appendFileSync(process.argv[1], process.argv[2] + "\\n")', log]; fs.writeFileSync(file, JSON.stringify(config));
+  return () => exists(log) ? read(log).trim().split('\n') : [];
 }
 export const ok = r => assert.equal(r.code, 0, r.out);
 export const fails = (r, pattern) => { assert.equal(r.code, 1, r.out); assert.match(r.out, pattern); };
