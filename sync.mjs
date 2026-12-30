@@ -531,7 +531,7 @@ export function taskScript(minutes, { name = TASK, trigger = true } = {}) {
   ].join('\n');
 }
 
-function service(action, minutes = '30') {
+function service(action, minutes = '5') {
   if (!['install', 'remove'].includes(action) || !/^[1-9]\d{0,3}$/.test(minutes)) throw new UserError('Usage: instruction-sync service install [minutes] | remove');
   if (process.platform !== 'win32') {
     throw new UserError(`The service is only built for Windows. Elsewhere, add this line with crontab -e:\n*/${minutes} * * * * "${process.execPath}" "${fileURLToPath(import.meta.url)}" sync --background`);

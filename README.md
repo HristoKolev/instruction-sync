@@ -121,7 +121,7 @@ in `config.json`.
 | `add <name> <git-url> [--push] [--no-install]` | Adds a source. |
 | `reviewed [<source>/<path>[#<heading>]]` | Records what you override, at its current version. |
 | `copies` | The list of copies. Also `copies add`, `copies merge` and `copies done`, see above. |
-| `service install [minutes]` | Optional. Runs `sync` in the background, every 30 minutes by default. Windows only; elsewhere it prints a crontab line. |
+| `service install [minutes]` | Optional. Runs `sync` in the background, every 5 minutes by default. Windows only; elsewhere it prints a crontab line. |
 | `service remove` | Stops that. |
 | `uninstall` | Removes the links and rules. Checkouts stay, because they may hold unpushed work. |
 
