@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { TEMP, exists, fails, git, ok, pc, read, setup, write } from './helpers.mjs';
@@ -71,6 +72,21 @@ test('a source whose rules are all left out does not count as installed, its ski
   ok(box.run());
   for (const text of [box.claude(), box.codex()]) { assert.doesNotMatch(text, /Team instructions: installed|Team rule/); assert.match(text, /Private instructions: installed/); }
   assert.ok(exists(box.at('.claude/skills/team-only')));
+});
+
+test('a rule file that names hosts reaches only those machines, without its front matter', () => {
+  const host = os.hostname(), { mine, box } = setup();
+  const hosts = v => `---\nhosts: ${v}\n---\n\n`;
+  mine.publish({
+    'rules/b.md': `${hosts(host.toUpperCase())}Rule by name.\n`, 'rules/c.md': `${hosts(`nowhere, ${host.slice(0, 3)}*`)}Rule by pattern.\n`,
+    'rules/d.md': `${hosts('nowhere')}Rule for others.\n`, 'rules/e.md': `${hosts(`${host}x, x${host}`)}Rule for longer names.\n`, 'rules/f.md': '---\npaths: x\n---\n\nhosts: nowhere\n',
+  });
+  ok(box.run());
+  for (const text of [box.claude(), box.codex()]) {
+    assert.match(text, /Private rule\.\n\nRule by name\.\n\nRule by pattern\.\n\n---\npaths: x\n---\n\nhosts: nowhere/); assert.doesNotMatch(text, /for others|for longer names/);
+  }
+  mine.publish({ 'rules/d.md': `${hosts('')}Rule for nobody.\n` });
+  fails(box.run(), /private\/rules\/d\.md names no host/); assert.doesNotMatch(box.claude(), /for nobody/); assert.match(box.claude(), /Rule by name/);
 });
 
 test('only installed clients are touched', () => {

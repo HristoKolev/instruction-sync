@@ -44,6 +44,21 @@ has a skill of the same name: in Claude Code your personal one would replace the
 
 To use only the skills of a source, leave out all its rule files. The rules then don't say that it is installed.
 
+### Rules for some machines only
+
+A rule file can name the machines it is for, by host name. `*` stands for any text, and upper and lower case are the same:
+
+```
+---
+hosts: build-*, my-laptop
+---
+```
+
+The other machines leave the file out. The front matter itself is not installed. Update the tool on all machines before you
+add the first such file, because versions before 0.4.0 install it everywhere.
+
+### Pushing changes
+
 - **Without `--push`** a source is only pulled. If an agent edits one of its files, the edit stays
   in your checkout and every sync reminds you. Commit it on a branch there, open a pull request and
   switch back to main; syncing that source waits until you do.

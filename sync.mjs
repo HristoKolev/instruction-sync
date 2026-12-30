@@ -158,13 +158,23 @@ function ruleFiles(name) {
   return fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => f.endsWith('.md')).sort().map(f => path.join(dir, f)) : [];
 }
 
-function buildRules(sources, left) {
+// `hosts: agent*-linux, my-pc` in the front matter of a rule file: only these machines get it. Null on the others.
+function ruleText(file, report) {
+  const text = readText(file), front = /^---\n([\s\S]*?)\n---(\n|$)/.exec(text), hosts = front && /^hosts:(.*)$/m.exec(front[1]);
+  if (!hosts) return text.trim();
+  const names = hosts[1].replace(/[[\]"']/g, '').split(',').map(n => n.trim()).filter(Boolean);
+  if (!names.length) report.problem(`${show(file)} names no host after "hosts:", so no machine gets it`);
+  const here = names.some(n => new RegExp(`^${n.replace(/[.+?^${}()|\\]/g, '\\$&').replaceAll('*', '.*')}$`, 'i').test(os.hostname()));
+  return here ? text.slice(front[0].length).trim() : null;
+}
+
+function buildRules(sources, left, report) {
   const title = name => name[0].toUpperCase() + name.slice(1);
   const list = sources.map(s => `- ${s.name}: \`${show(path.join(SOURCES, s.name))}\`${s.push ? '' : ' (changes need a pull request)'}`);
   const body = sources.flatMap(s => {
-    const files = ruleFiles(s.name), kept = files.filter(f => !left.has(path.basename(f)));
+    const files = ruleFiles(s.name), kept = files.filter(f => !left.has(path.basename(f))).map(f => ruleText(f, report)).filter(t => t !== null);
     // Projects look for this line to know that a source's rules are loaded.
-    return files.length && !kept.length ? [] : [[`${title(s.name)} instructions: installed`, ...kept.map(f => readText(f).trim())].join('\n\n')];
+    return files.length && !kept.length ? [] : [[`${title(s.name)} instructions: installed`, ...kept].join('\n\n')];
   });
   return [
     `The instructions in this block are installed from these folders. To change one, edit its file under \`rules/\` there, not here. If two conflict, the later one wins.\n\n${list.join('\n')}`,
@@ -454,7 +464,7 @@ function sync({ background }) {
   if (missing.length) {
     report.problem(`Nothing was installed or changed, because ${missing.map(s => s.name).join(' and ')} could not be downloaded`);
   } else {
-    const left = leaveOut(installed, config, report), skills = findSkills(installed, left, report), rules = buildRules(installed, left);
+    const left = leaveOut(installed, config, report), skills = findSkills(installed, left, report), rules = buildRules(installed, left, report);
     const clients = CLIENTS.filter(c => fs.existsSync(c.home));
     if (installed.length && !clients.length) report.problem(`Nothing was installed, because neither Claude Code nor Codex was found (no ${show(CLAUDE)} or ${show(CODEX)}). Start one of them once, then sync again`);
     for (const client of clients) {
