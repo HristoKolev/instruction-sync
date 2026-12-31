@@ -4,7 +4,7 @@ Installs agent skills and rules from Git repos into Claude Code and Codex, on ev
 This repo holds only the tool. Your instructions stay in your own repos.
 
 Needs Node 22 or newer and Git 2.38 or newer. It has no other dependencies. The tests run on
-Windows. It is also in daily use on Ubuntu. macOS is not tried.
+Windows, Ubuntu and macOS. It is in daily use on Windows and Ubuntu.
 
 ## A source repo
 
