@@ -582,10 +582,17 @@ export function taskScript(minutes, { name = TASK, trigger = true } = {}) {
   ].join('\n');
 }
 
+// cron knows neither the user's PATH nor their version manager. The login shell does, so an upgrade of Node does not end the updates.
+// What the shell's start files print would become a mail every few minutes. The result of a run is in last-run.json.
+export function cronLine(minutes, { shell = process.env.SHELL } = {}) {
+  const known = /\/(bash|zsh|fish)$/.test(shell ?? '') ? shell : '/bin/sh';
+  return `*/${minutes} * * * * ${known} -lic 'node "${fileURLToPath(import.meta.url)}" sync --background' >/dev/null 2>&1`;
+}
+
 function service(action, minutes = '5') {
   if (!['install', 'remove'].includes(action) || !/^[1-9]\d{0,3}$/.test(minutes)) throw new UserError('Usage: instruction-sync service install [minutes] | remove');
   if (process.platform !== 'win32') {
-    throw new UserError(`The service is only built for Windows. Elsewhere, add this line with crontab -e:\n*/${minutes} * * * * "${process.execPath}" "${fileURLToPath(import.meta.url)}" sync --background`);
+    throw new UserError(`The service is only built for Windows. Elsewhere, add this line with crontab -e:\n${cronLine(minutes)}`);
   }
   const script = action === 'install' ? taskScript(minutes) : `Unregister-ScheduledTask -TaskName '${TASK}' -Confirm:$false -ErrorAction Stop`;
   const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(`$ProgressPreference = 'SilentlyContinue'\n${script}`, 'utf16le').toString('base64')], { encoding: 'utf8', windowsHide: true });
