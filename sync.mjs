@@ -162,7 +162,7 @@ function ruleFiles(name) {
   return fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => f.endsWith('.md')).sort().map(f => path.join(dir, f)) : [];
 }
 
-// `hosts: agent*-linux, my-pc` in the front matter of a rule file: only these machines get it. Null on the others.
+// `hosts: build-*, my-pc` in the front matter of a rule file: only these machines get it. Null on the others.
 // Any other front matter is probably a typing error in that line, so no machine gets the file.
 function ruleText(file, report) {
   let text;

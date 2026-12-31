@@ -39,7 +39,7 @@ To leave something out on one machine, name it in that machine's `config.json`. 
 has a skill of the same name: in Claude Code your personal one would replace the project's.
 
 ```json
-"leaveOut": ["code-review", "game-modding.md"]
+"leaveOut": ["code-review", "drafts.md"]
 ```
 
 To use only the skills of a source, leave out all its rule files. The rules then don't say that it is installed.
